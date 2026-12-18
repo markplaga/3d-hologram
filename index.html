@@ -353,7 +353,9 @@ async function openSet(id) {
 /* ---------- sound and voice ---------- */
 let ac = null;
 function audioInit() {
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch (e) {}
+  // 'auto', not 'playback': on iPad and iPhone a playback audio session can stop the camera
+  // while the page keeps going, which froze every photo on the picture from when Start was tapped.
+  try { if (navigator.audioSession) navigator.audioSession.type = 'auto' } catch (e) {}
   try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== 'running') ac.resume(); } catch (e) { ac = null }
   // unlock speech on iOS with a silent utterance inside the tap
   try { if (S.voice === '1' && 'speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } } catch (e) {}
@@ -404,6 +406,7 @@ async function openCamera() {
   vid.srcObject = stream; vid.classList.toggle('mirror', S.facing === 'user');
   await vid.play().catch(() => {});
   await new Promise(r => { if (vid.videoWidth) r(); else vid.onloadedmetadata = () => r(); setTimeout(r, 3000); });
+  watchFrames();
   try { wake = await navigator.wakeLock?.request('screen') } catch (e) { wake = null }
 }
 function closeCamera() {
@@ -420,7 +423,29 @@ async function grab() {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   c.getContext('2d').drawImage(vid, 0, 0, w, h);
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .93));
-  return {blob, w, h, sharp: sharpness(c)};
+  return {blob, w, h, sharp: sharpness(c), thumb: thumbOf(c)};
+}
+/* tiny greyscale copy, used to spot a frozen camera picture */
+function thumbOf(src) {
+  const c = document.createElement('canvas'); c.width = 48; c.height = 64;
+  const x = c.getContext('2d', {willReadFrequently: true}); x.drawImage(src, 0, 0, 48, 64);
+  const d = x.getImageData(0, 0, 48, 64).data, g = new Uint8Array(48 * 64);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+  return g;
+}
+function thumbDiff(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; }
+/* frames the video element has shown; Safari 15.4+ and Chrome report each new camera frame */
+let frameCount = 0;
+function watchFrames() {
+  if (!vid.requestVideoFrameCallback) return;
+  const f = () => { frameCount++; if (stream) vid.requestVideoFrameCallback(f); };
+  vid.requestVideoFrameCallback(f);
+}
+async function cameraLive(ms = 700) {
+  const tr = stream?.getVideoTracks()[0];
+  if (!tr || tr.readyState !== 'live' || tr.muted) return false;
+  if (!vid.requestVideoFrameCallback) return true; // can't tell; the picture check still runs
+  const n = frameCount; await sleep(ms); return frameCount > n;
 }
 /* variance of a Laplacian on a small greyscale copy: higher is sharper */
 function sharpness(src) {
@@ -471,9 +496,36 @@ function drawDial() {
 }
 function flash() { const f = $('flash'); f.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on'))); }
 
+/* iPad and iPhone Safari can freeze the camera picture (often when sound or speech starts)
+   while the page carries on. Saving that one frame 24 times gives a useless set, so check the
+   picture is live before each photo, try to wake or reopen the camera, and pause if it stays stuck. */
+async function liveGrab() {
+  for (let attempt = 0; ; attempt++) {
+    let ok = await cameraLive(), g = ok ? await grab() : null;
+    if (g && run.lastThumb && thumbDiff(g.thumb, run.lastThumb) < 0.02) ok = false; // an exact repeat of the last photo
+    if (ok && g) return g;
+    if (attempt === 0) { await vid.play().catch(() => {}); continue; }
+    if (attempt === 1) {
+      setCue('hold', 'One moment', 'Restarting the camera');
+      try { if (navigator.audioSession) navigator.audioSession.type = 'auto' } catch (e) {}
+      closeCameraOnly(); await sleep(300);
+      try { await openCamera(); } catch (e) {}
+      await sleep(600); continue;
+    }
+    // still stuck: pause so the person can sort it out, then try again on Resume
+    run.paused = true; $('pauseBtn').textContent = 'Resume';
+    setCue('wait', 'Camera froze', 'The camera picture stopped updating, so no photo was saved. Close other apps that use the camera, then tap Resume.');
+    SFX.hold();
+    while (run.paused) { if (run.stopped) throw new Error('stopped'); await sleep(200); }
+    closeCameraOnly(); try { await openCamera(); } catch (e) {}
+    await sleep(600); attempt = -1;
+  }
+}
+function closeCameraOnly() { stream?.getTracks().forEach(t => t.stop()); stream = null; vid.srcObject = null; }
+
 async function snap() {
   SFX.shutter(); flash();
-  const g = await grab();
+  const g = await liveGrab(); run.lastThumb = g.thumb;
   const m = cur.meta, deg = +(run.index * 360 / m.shotsPerRing).toFixed(3);
   const shot = {key: shotKey(m.id, run.ring, run.index), set: m.id, ring: run.ring, index: run.index, angleDeg: deg, blob: g.blob, w: g.w, h: g.h, sharp: g.sharp, t: new Date().toISOString()};
   cur.shots.set(shot.key, shot);
@@ -515,6 +567,9 @@ async function startCapture(opts = {}) {
   }
   if (!opts.single) { cur = newSet('camera'); await putSet(cur.meta); }
   run = {ring: opts.ring || 0, index: opts.index || 0, paused: false, stopped: false, single: !!opts.single};
+  // remember the picture from the moment Start was tapped: if the first photo is an exact copy of it,
+  // the camera froze during setup and the photo is retaken after a camera restart
+  try { await sleep(400); if (vid.videoWidth) run.lastThumb = thumbOf(vid); } catch (e) {}
   setCount();
   try {
     if (run.single) {

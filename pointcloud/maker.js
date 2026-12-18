@@ -114,6 +114,14 @@
     return {canvas: c, w, h, rgb: g.getImageData(0, 0, w, h).data};
   }
 
+  // how many photos are near-exact repeats of the one before (a frozen camera picture)
+  function sameCount(views) {
+    const th = views.map(v => { const c = document.createElement('canvas'); c.width = 48; c.height = 64; const g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(v.canvas, 0, 0, 48, 64); return g.getImageData(0, 0, 48, 64).data; });
+    let n = 0;
+    for (let i = 1; i < th.length; i++) { let d = 0; const a = th[i], b = th[i - 1]; for (let j = 0; j < a.length; j += 4) d += Math.abs(a[j] - b[j]) + Math.abs(a[j + 1] - b[j + 1]) + Math.abs(a[j + 2] - b[j + 2]); if (d / (a.length * 0.75) < 0.5) n++; }
+    return n;
+  }
+
   function sampleFigure() {
     // a plain made-up mannequin, shown before any photos are loaded
     const P = [], C = [];
@@ -298,6 +306,14 @@
               const s = state.shots[i], d = await decode(s.blob, maxH);
               views.push(Object.assign(d, {angleDeg: s.angleDeg, name: s.name}));
               step('read', (i + 1) / state.shots.length); await tick();
+            }
+            // A frozen camera saves the same picture again and again. Carving one outline from every
+            // angle makes a round lump, so stop and say so instead of showing a shape that means nothing.
+            const same = sameCount(views);
+            if (same >= Math.max(2, views.length * 0.25)) {
+              throw new Error(same + 1 >= views.length
+                ? `All ${views.length} photos in this set are the same picture, so there is nothing to build a 3D shape from. The camera picture froze during the capture. Take the set again; the capture now checks the picture before each photo.`
+                : `${same} of these photos are exact copies of the photo before them, so the camera picture froze during the capture. Take the set again; the capture now checks the picture before each photo.`);
             }
             step('cut', 0);
             let net = null;
