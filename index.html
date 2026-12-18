@@ -383,9 +383,16 @@ const SFX = {
   go() { tone(880, 0, .5, 'sine', .6); },
   done() { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * .14, .4, 'triangle', .5)); },
 };
-function say(text) {
-  if (S.voice !== '1' || !('speechSynthesis' in window)) return;
-  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 1; speechSynthesis.speak(u); } catch (e) {}
+function say(text, maxWait = 0) {
+  // resolves when the words have been spoken (or after maxWait ms), so the next step can wait for them
+  if (S.voice !== '1' || !('speechSynthesis' in window)) return Promise.resolve();
+  return new Promise(res => {
+    try {
+      speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 1;
+      u.onend = u.onerror = () => res(); speechSynthesis.speak(u);
+      setTimeout(res, maxWait);
+    } catch (e) { res(); }
+  });
 }
 
 /* ---------- camera ---------- */
@@ -542,11 +549,30 @@ async function countdown(secs, msg) {
   }
 }
 
-async function holdAndSnap() {
-  setCue('hold', 'Hold', 'Freeze for the photo');
-  SFX.hold(); say('Hold');
-  await wait(900);
+async function holdAndSnap(first = false) {
+  // no photo before the "hold" cue: wait for the word to finish, then a settle time
+  setCue('hold', 'Hold', first ? 'Stand still on your mark' : 'Freeze for the photo');
+  SFX.hold();
+  await say('Hold', 2500);
+  await wait(first ? 1500 : 900);
+  if (first) await waitStill();
   await snap();
+}
+/* the first photo also waits until the picture stops changing, so it never catches someone walking up */
+async function waitStill(maxMs = 6000) {
+  let prev = null, still = 0, nagged = false; const end = performance.now() + maxMs;
+  while (performance.now() < end) {
+    let t = null; try { if (vid.videoWidth) t = thumbOf(vid); } catch (e) {}
+    if (!t) return;
+    if (prev) {
+      const d = thumbDiff(t, prev);
+      if (d < 0.02) return; // frozen picture: the photo check deals with that
+      still = d < 2.5 ? still + 1 : 0;
+      if (still >= 3) return;
+      if (!still && !nagged && performance.now() > end - maxMs + 1500) { nagged = true; setCue('hold', 'Hold still', 'Waiting for you to stop moving'); say('Hold still'); }
+    }
+    prev = t; await wait(250);
+  }
 }
 
 async function startCapture(opts = {}) {
@@ -576,7 +602,7 @@ async function startCapture(opts = {}) {
       const deg = run.index * 360 / cur.meta.shotsPerRing;
       say('Retake');
       await countdown(+S.countdown, `Turn to ${fmtDeg(deg)}° (shot ${run.index + 1}) and hold`);
-      await holdAndSnap();
+      await holdAndSnap(true);
       SFX.done(); say('Done'); await wait(700);
     } else {
       await doRing(true);
@@ -599,8 +625,10 @@ async function startCapture(opts = {}) {
 
 async function doRing(first) {
   const n = cur.meta.shotsPerRing, tt = +S.turnTime * 1000;
-  say(first ? 'Get in place, facing the phone.' : 'Get in place, facing the phone.');
-  await countdown(+S.countdown, 'Stand on the X, face the phone, hold the pose');
+  say('Get on your mark, facing the phone.');
+  SFX.go();
+  // the first circle needs time to walk from the phone to the mark: at least 10 seconds
+  await countdown(first ? Math.max(10, +S.countdown) : +S.countdown, 'Walk to the X, face the phone, hold the pose');
   for (run.index = 0; run.index < n; run.index++) {
     setCount();
     if (run.index > 0) {
@@ -609,7 +637,7 @@ async function doRing(first) {
       SFX.turn(); say('Turn');
       await wait(tt);
     }
-    await holdAndSnap();
+    await holdAndSnap(run.index === 0);
   }
 }
 
