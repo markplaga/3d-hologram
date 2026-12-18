@@ -3,7 +3,7 @@ const base = new URL('./', import.meta.url).href;
 const loaded = {};
 function load(file) {
   if (!loaded[file]) loaded[file] = new Promise((ok, no) => {
-    const s = document.createElement('script'); s.src = base + file;
+    const s = document.createElement('script'); s.src = base + file + new URL(import.meta.url).search; // keep the app's version so updates aren't served from cache
     s.onload = ok; s.onerror = () => { delete loaded[file]; no(new Error('Could not load ' + file)); };
     document.head.appendChild(s);
   });

@@ -59,6 +59,8 @@ select option{background:#0b3a32}
 #cap{position:fixed;inset:0;background:#000;z-index:10;display:flex;flex-direction:column}
 #cap video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
 #cap video.mirror{transform:scaleX(-1)}
+.ver{font-size:12px;opacity:.6}
+#cap .ver{position:absolute;left:12px;bottom:6px;color:#fff;z-index:2}
 #tint{position:absolute;inset:0;pointer-events:none;transition:background .25s}
 #cap.turn #tint{background:#ff6f5940}
 #cap.hold #tint{background:#7ee2a826}
@@ -106,6 +108,7 @@ dialog .row{padding:12px}
 
 <!-- HOME -->
 <main id="home" class="wrap">
+  <div id="updNote" class="banner hidden"></div>
   <div id="frameNote" class="banner hidden">Inside the Claude viewer the camera is blocked, so the guided capture can't run here. Use <b>Add photos instead</b> to build a set from photos you already took, or open the hosted copy of this page on your phone.</div>
   <section class="hero">
     <div>
@@ -114,6 +117,7 @@ dialog .row{padding:12px}
       <div class="row" style="margin-top:18px">
         <button class="primary" id="startBtn">Start capture</button>
         <label class="row" style="cursor:pointer"><button type="button" id="importBtn">Add photos instead</button></label>
+        <span class="ver" id="verHome"></span>
         <input type="file" id="importInput" accept="image/*" multiple class="hidden">
       </div>
       <p class="note" style="margin-top:10px" id="planLine"></p>
@@ -158,7 +162,7 @@ dialog .row{padding:12px}
 <!-- CAPTURE -->
 <section id="cap" class="hidden wait" aria-live="polite">
   <video id="vid" playsinline muted autoplay></video>
-  <div id="tint"></div><div id="flash"></div>
+  <div id="tint"></div><div id="flash"></div><div class="ver" id="verCap"></div>
   <div class="hud">
     <div class="hudtop">
       <div><div class="count" id="count">0<small id="ofN"> / 24</small></div><div class="ringlbl" id="ringLbl"></div></div>
@@ -211,6 +215,22 @@ dialog .row{padding:12px}
 {
 const $ = id => document.getElementById(id);
 const inFrame = (() => { try { return window.self !== window.top } catch (e) { return true } })();
+
+/* ---------- version: shown on screen; a newer copy on the site reloads past the browser cache ---------- */
+const APP_VERSION = '7';
+$('verHome').textContent = 'Version ' + APP_VERSION; $('verCap').textContent = 'v' + APP_VERSION;
+(async () => {
+  if (inFrame || !/^https?:/.test(location.protocol)) return;
+  try {
+    const r = await fetch(location.pathname + '?check=' + Date.now(), {cache: 'no-store'});
+    const v = ((await r.text()).match(/const APP_VERSION = '([^']+)'/) || [])[1];
+    if (v && v !== APP_VERSION) {
+      const n = $('updNote'); n.classList.remove('hidden');
+      n.innerHTML = `A newer version (${v}) is ready. <button type="button" id="updBtn">Update now</button>`;
+      $('updBtn').onclick = () => location.replace(location.pathname + '?v=' + encodeURIComponent(v));
+    }
+  } catch (e) {}
+})();
 
 /* ---------- settings ---------- */
 const DEF = {shots: 24, ring2: '0', facing: 'environment', dir: 'left', countdown: '10', turnTime: '3', voice: '1'};
@@ -424,7 +444,17 @@ function camInfo() {
   const tr = stream?.getVideoTracks()[0], st = tr?.getSettings?.() || {};
   return {facing: S.facing, label: tr?.label || '', width: vid.videoWidth, height: vid.videoHeight, frameRate: st.frameRate || null, mirroredPreview: S.facing === 'user', note: 'Photos are saved unmirrored, as the camera sees them.'};
 }
+/* wait for the camera to deliver a new frame, so a photo is never an old buffered picture */
+function freshFrame(maxMs = 1000) {
+  return new Promise(res => {
+    let done = false; const fin = () => { if (!done) { done = true; res(); } };
+    if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(() => vid.requestVideoFrameCallback(fin)); // two frames: skip one that was already queued
+    else setTimeout(fin, 150);
+    setTimeout(fin, maxMs);
+  });
+}
 async function grab() {
+  await freshFrame();
   const w = vid.videoWidth, h = vid.videoHeight;
   if (!w || !h) throw new Error('No video frame');
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -549,7 +579,17 @@ async function countdown(secs, msg) {
   }
 }
 
+/* the first photo always came out early on iPad, so take a practice photo first and throw it away */
+async function practiceShot() {
+  setCue('hold', 'Don\u2019t move', 'Practice photo, then the real one');
+  await say('Don\u2019t move after this.', 3000);
+  await wait(400);
+  SFX.shutter(); flash();
+  try { await grab(); } catch (e) {}   // thrown away on purpose
+  await wait(600);
+}
 async function holdAndSnap(first = false) {
+  if (first) await practiceShot();
   // no photo before the "hold" cue: wait for the word to finish, then a settle time
   setCue('hold', 'Hold', first ? 'Stand still on your mark' : 'Freeze for the photo');
   SFX.hold();
@@ -823,7 +863,7 @@ function closePC() {
 $('pcBtn').onclick = async () => {
   if (!cur || !cur.shots.size) return;
   const btn = $('pcBtn'); btn.disabled = true; btn.textContent = 'Loading…';
-  try { pcMod = await import('./pointcloud/pointcloud.js'); }
+  try { pcMod = await import('./pointcloud/pointcloud.js?v=' + APP_VERSION); }
   catch (e) { pcMod = null; toast('Point cloud step not added yet'); }
   btn.disabled = false; btn.textContent = 'Make point cloud';
   if (!pcMod?.mount) return;
