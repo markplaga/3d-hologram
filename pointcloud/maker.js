@@ -250,7 +250,10 @@
       else if (manifest && /right/i.test(manifest.turnDirection || '')) $('pcmTurn').value = 'right';
       else $('pcmTurn').value = 'auto';
       const skipped = shots.length - state.shots.length;
-      msg(n < 4 ? `Only ${n} photos found. At least 8 are needed.` : `${label || 'Photo set'}: ${n} photos, ${(360 / n).toFixed(n % 8 ? 1 : 0)}° apart${skipped ? `. The ${skipped} photos from the raised circle are left out for now` : ''}.`, n < 4);
+      // a set can have gaps (deleted photos): each photo keeps its own angle, so say how many are missing
+      const per = manifest && manifest.shotsPerRing ? +manifest.shotsPerRing : n, gaps = Math.max(0, per - n);
+      const stepDeg = manifest && manifest.degreesPerTurn ? +manifest.degreesPerTurn : 360 / per;
+      msg(n < 4 ? `Only ${n} photos found. At least 8 are needed.` : `${label || 'Photo set'}: ${n} photos, ${(+stepDeg.toFixed(1))}° apart${gaps ? `, ${gaps} left out` : ''}${skipped ? `. The ${skipped} photos from the raised circle are left out for now` : ''}.`, n < 4);
       $('pcmGo').disabled = n < 4;
       $('pcmShotsPanel').hidden = true; $('pcmResult').hidden = true; resetSteps();
     }

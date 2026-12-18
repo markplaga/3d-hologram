@@ -202,7 +202,7 @@ dialog .row{padding:12px}
   <img id="viewImg" alt="">
   <div class="row" style="justify-content:space-between">
     <span id="viewLbl" style="font-weight:600"></span>
-    <span class="row"><button id="retakeBtn">Retake this one</button><button id="closeView">Close</button></span>
+    <span class="row"><button id="retakeBtn">Retake this one</button><button id="delShotBtn" class="warn">Delete this one</button><button id="closeView">Close</button></span>
   </div>
 </dialog>
 <dialog id="ask">
@@ -217,7 +217,7 @@ const $ = id => document.getElementById(id);
 const inFrame = (() => { try { return window.self !== window.top } catch (e) { return true } })();
 
 /* ---------- version: shown on screen; a newer copy on the site reloads past the browser cache ---------- */
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 $('verHome').textContent = 'Version ' + APP_VERSION; $('verCap').textContent = 'v' + APP_VERSION;
 (async () => {
   if (inFrame || !/^https?:/.test(location.protocol)) return;
@@ -759,11 +759,22 @@ function showReview() {
 const urls = new Map();
 function urlOf(s) { if (!urls.has(s.key) || urls.get(s.key).b !== s.blob) urls.set(s.key, {b: s.blob, u: URL.createObjectURL(s.blob)}); return urls.get(s.key).u; }
 function view(s) {
-  viewing = s; $('viewImg').src = urlOf(s);
+  viewing = s; $('viewImg').src = urlOf(s); $('delShotBtn').textContent = 'Delete this one';
   $('viewLbl').textContent = `Shot ${s.index + 1} · ${fmtDeg(s.angleDeg)}°` + (cur.meta.rings > 1 ? (s.ring ? ' · high' : ' · level') : '');
   $('viewer').showModal();
 }
 $('closeView').onclick = () => $('viewer').close();
+/* delete one photo: its spot shows as missing, every other photo keeps its own angle */
+$('delShotBtn').onclick = async () => {
+  const b = $('delShotBtn');
+  if (b.textContent !== 'Tap again to delete') { b.textContent = 'Tap again to delete'; return; }
+  if (!viewing) return;
+  const k = viewing.key; viewing = null;
+  try { await tx('shots', 'readwrite', st => st.delete(k)); } catch (e) {}
+  cur.shots.delete(k); urls.delete(k);
+  $('viewer').close(); showReview();
+  toast(cur.meta.source === 'camera' ? 'Photo deleted. Tap its empty spot if you want to retake it.' : 'Photo deleted.');
+};
 $('retakeBtn').onclick = () => { $('viewer').close(); if (viewing) retake(viewing.ring, viewing.index); };
 function retake(ring, index) {
   if (cur.meta.source !== 'camera') { toast('Retakes work on sets taken with the camera.'); return; }
