@@ -217,7 +217,7 @@ const $ = id => document.getElementById(id);
 const inFrame = (() => { try { return window.self !== window.top } catch (e) { return true } })();
 
 /* ---------- version: shown on screen; a newer copy on the site reloads past the browser cache ---------- */
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 $('verHome').textContent = 'Version ' + APP_VERSION; $('verCap').textContent = 'v' + APP_VERSION;
 (async () => {
   if (inFrame || !/^https?:/.test(location.protocol)) return;

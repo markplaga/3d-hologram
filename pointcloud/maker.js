@@ -71,7 +71,7 @@
 @media(max-width:520px){.pcm .stage .bar{gap:6px;left:8px;right:8px;bottom:8px}.pcm .stage .bar button{min-height:38px;padding:6px 12px;font-size:14px}.pcm .stage .bar label{min-height:38px;padding:2px 10px}.pcm .stage .bar input[type=range]{width:70px}}
 @media(prefers-reduced-motion:reduce){.pcm *{transition:none!important}}`;
 
-  const STEPS = [['read', 'Reading the photos'], ['cut', 'Cutting out the person'], ['turn', 'Working out the turn direction'], ['carve', 'Carving the shape'], ['paint', 'Painting the colours']];
+  const STEPS = [['read', 'Reading the photos'], ['cut', 'Cutting out the person'], ['line', 'Lining up by skeleton'], ['turn', 'Working out the turn direction'], ['carve', 'Carving the shape'], ['paint', 'Painting the colours']];
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const tick = () => new Promise(r => setTimeout(r, 0));
   const scriptBase = (() => { const s = document.currentScript && document.currentScript.src; return s ? s.slice(0, s.lastIndexOf('/') + 1) : ''; })();
@@ -168,6 +168,7 @@
         <div><label for="pcmHeight">Person's height (cm)</label><input type="number" id="pcmHeight" min="50" max="230" step="1" value="170" inputmode="numeric"></div>
         <div><label for="pcmTurn">They turned</label><select id="pcmTurn"><option value="auto">Work it out</option><option value="left">To their left</option><option value="right">To their right</option></select></div>
         <div><label for="pcmCut">Cutout</label><select id="pcmCut"><option value="ai">Find the person (AI)</option><option value="plain">Plain backdrop</option></select></div>
+        <div><label for="pcmLine">Line up by skeleton</label><select id="pcmLine"><option value="on">On</option><option value="off">Off</option></select></div>
       </div>
       <button type="button" class="go" id="pcmGo" disabled>Make point cloud</button>
       <ol class="steps" id="pcmSteps">${STEPS.map(s => `<li data-s="${s[0]}">${s[1]}</li>`).join('')}</ol>
@@ -298,10 +299,10 @@
       async run() {
         if (state.busy || state.shots.length < 4) return;
         state.busy = true; $('pcmGo').disabled = true; $('pcmResult').hidden = true;
-        const detail = +$('pcmDetail').value, cut = $('pcmCut').value, heightCm = Math.max(50, Math.min(230, +$('pcmHeight').value || 170));
+        const detail = +$('pcmDetail').value, cut = $('pcmCut').value, line = $('pcmLine').value, heightCm = Math.max(50, Math.min(230, +$('pcmHeight').value || 170));
         const maxH = detail >= 280 ? 900 : 640;
         try {
-          const key = cut + ':' + maxH;
+          const key = cut + ':' + line + ':' + maxH;
           if (state.cutKey !== key) {
             step('read', 0); msg('Reading the photos…');
             const views = [];
@@ -320,17 +321,22 @@
             }
             step('cut', 0);
             let net = null;
-            if (cut === 'ai') {
+            if (cut === 'ai' || line === 'on') {
               msg('Loading the person finder (about 10 MB, first time only)…');
               try { net = await bodyPix(base); }
-              catch (e) { msg('The person finder could not load here, so the plain-backdrop cutout is used instead.', true); }
+              catch (e) { msg(cut === 'ai' ? 'The person finder could not load here, so the plain-backdrop cutout is used and the photos are not lined up by skeleton.' : 'The person finder could not load here, so the photos are not lined up by skeleton.', true); }
             }
             msg('Cutting out the person in each photo…');
             let missed = 0;
             for (let i = 0; i < views.length; i++) {
               const v = views[i];
+              let seg = null;
+              v.pose = null;
               if (net) {
-                const seg = await net.segmentPerson(v.canvas, {internalResolution: 'high', segmentationThreshold: 0.55, maxDetections: 1, scoreThreshold: 0.2});
+                seg = await net.segmentPerson(v.canvas, {internalResolution: 'high', segmentationThreshold: 0.55, maxDetections: 1, scoreThreshold: 0.2});
+                if (line === 'on') v.pose = (seg.allPoses && seg.allPoses[0]) || null;
+              }
+              if (seg && cut === 'ai') {
                 v.mask = Uint8Array.from(seg.data);
                 let on = 0; for (let j = 0; j < v.mask.length; j++) on += v.mask[j];
                 // The person finder saw nobody here: fall back to the plain-backdrop cutout for this photo.
@@ -342,12 +348,12 @@
             state.views = views; state.cutKey = key;
             drawShots();
           }
-          step('turn', 0);
+          step('line', 0);
           const use = state.views.filter((v, i) => !state.off.has(i));
-          const map = {'Working out the turn direction': 'turn', 'Lining up the turns': 'turn', 'Carving the shape': 'carve', 'Finding the surface': 'carve', 'Painting the colours': 'paint'};
+          const map = {'Lining up by skeleton': 'line', 'Working out the turn direction': 'turn', 'Lining up the turns': 'turn', 'Carving the shape': 'carve', 'Finding the surface': 'carve', 'Painting the colours': 'paint'};
           msg('Building the 3D shape…');
-          const pc = await root.PCCore.build(use.map(v => ({mask: v.mask, w: v.w, h: v.h, rgb: v.rgb, angleDeg: v.angleDeg, name: v.name})),
-            {detail, heightCm, turn: $('pcmTurn').value, density: detail >= 280 ? 1 : 2, onProgress: (l, f) => { if (map[l]) step(map[l], f); }});
+          const pc = await root.PCCore.build(use.map(v => ({mask: v.mask, w: v.w, h: v.h, rgb: v.rgb, angleDeg: v.angleDeg, name: v.name, pose: v.pose})),
+            {detail, heightCm, lineup: line === 'on', turn: $('pcmTurn').value, density: detail >= 280 ? 1 : 2, onProgress: (l, f) => { if (map[l]) step(map[l], f); }});
           step('paint', 1);
           state.cloud = pc;
           viewer.setCloud(pc);
@@ -377,6 +383,14 @@
           else { d[o] *= .3; d[o + 1] *= .3; d[o + 2] *= .3; }
         }
         g.putImageData(im, 0, 0);
+        // the skeleton points used to line this photo up
+        if (v.pose && v.pose.keypoints) {
+          g.fillStyle = '#ff3fb0';
+          for (const k of v.pose.keypoints) {
+            if (k.score < 0.25 || !/Shoulder|Hip/.test(k.part)) continue;
+            g.beginPath(); g.arc(k.position.x * tw / v.w, k.position.y * th / v.h, 2.5, 0, 7); g.fill();
+          }
+        }
         f.appendChild(c);
         const cap = document.createElement('figcaption'); cap.textContent = Math.round(v.angleDeg) + '°'; f.appendChild(cap);
         f.tabIndex = 0; f.setAttribute('role', 'button'); f.setAttribute('aria-label', `Photo ${i + 1}, ${Math.round(v.angleDeg)} degrees. Tap to leave out.`);
@@ -388,14 +402,22 @@
       $('pcmShotsPanel').hidden = false;
     }
 
+    function lineNote(info) {
+      const L = info.lineup;
+      let t = '';
+      if (info.poorCutouts) t += `${info.poorCutouts} photo${info.poorCutouts > 1 ? 's' : ''} lost part of the person in the cutout, so ${info.poorCutouts > 1 ? 'they were' : 'it was'} left out of the shape. `;
+      if (L) t += L.found ? `Lined up by skeleton in ${L.found} of ${L.of} photos. ` : 'The skeleton wasn’t found in these photos, so they were lined up by outline only. ';
+      return t;
+    }
+
     function showResult(info) {
       const r = $('pcmResult');
       const manual = $('pcmTurn').value !== 'auto';
       const clash = manual && info.autoTurn !== info.turn && info.turnConfidence > 1.15;
       r.innerHTML = `<h3>Your point cloud</h3>
 <div class="facts"><div><b>${(info.points / 1000).toFixed(0)}k</b><small>points</small></div><div><b>${info.voxelMm} mm</b><small>dot spacing</small></div><div><b>${info.shots}</b><small>photos used</small></div></div>
-<p class="hint">Turned to their ${esc(info.turn)}${manual ? ' (from your setting)' : ' (worked out from the colours)'}. ${state.cutNote ? esc(state.cutNote) + ' ' : ''}${clash ? `The colours suggest they turned to their ${esc(info.autoTurn)}. If the face looks pushed in, set “They turned” to “Work it out” and make it again.` : ''}</p>
-<details><summary>How this works and what to expect</summary><p class="hint">Each photo gives the person's outline. Points that fall inside every outline around the circle are kept, which carves out the body shape, and each point takes its colour from the photos that see it straight on. Outlines can't see dents, so eye sockets, the gap under the chin and the space between arms and body come out filled in, and the face reads as a painted surface more than a sculpted one. Sharper outlines (plain backdrop, arms a little away from the body, steady turns) give a cleaner shape.</p></details>`;
+<p class="hint">Turned to their ${esc(info.turn)}${manual ? ' (from your setting)' : ' (worked out from the colours)'}. ${state.cutNote ? esc(state.cutNote) + ' ' : ''}${lineNote(info)}${clash ? `The colours suggest they turned to their ${esc(info.autoTurn)}. If the face looks pushed in, set “They turned” to “Work it out” and make it again.` : ''}</p>
+<details><summary>How this works and what to expect</summary><p class="hint">Each photo gives the person's outline. Points that fall inside every outline around the circle are kept, which carves out the body shape, and each point takes its colour from the photos that see it straight on. Outlines can't see dents, so eye sockets, the gap under the chin and the space between arms and body come out filled in, and the face reads as a painted surface more than a sculpted one. Sharper outlines (plain backdrop, arms a little away from the body, steady turns) give a cleaner shape. Line up by skeleton finds the hips and shoulders in each photo, and centres each outline on them, which undoes sideways drift.</p></details>`;
       r.hidden = false;
     }
 

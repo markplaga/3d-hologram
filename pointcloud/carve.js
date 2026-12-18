@@ -81,6 +81,39 @@
     return {top, bottom, cx, area};
   }
 
+  // ---------- skeleton line-up ----------
+  // pose: body-pix pose {keypoints:[{part, score, position:{x,y}}]} in this view's pixels.
+  function poseFacts(pose) {
+    if (!pose || !pose.keypoints) return null;
+    const kp = {};
+    for (const k of pose.keypoints) if (k.score >= 0.25) kp[k.part] = k.position;
+    const xs = (a, b) => [kp[a], kp[b]].filter(Boolean).map(p => p.x);
+    const hips = xs('leftHip', 'rightHip'), sh = xs('leftShoulder', 'rightShoulder');
+    const mean = a => a.reduce((t, x) => t + x, 0) / a.length;
+    let axisX = null;
+    // hips sit closest to the line they turn around; shoulders help when the hips are hidden
+    if (hips.length && sh.length) axisX = (2 * mean(hips) + mean(sh)) / 3;
+    else if (hips.length) axisX = mean(hips);
+    else if (sh.length) axisX = mean(sh);
+    return {axisX};
+  }
+
+  // Re-centre each outline on the body's own turning line. The hips and shoulders the person finder sees
+  // and the middle of the torso outline each wander a little from photo to photo in their own ways, so
+  // averaging the two tracks a person who drifts sideways better than either one alone.
+  function lineUp(views) {
+    const out = {found: 0, of: views.length, meanShift: 0};
+    let shift = 0;
+    for (const v of views) {
+      const f = poseFacts(v.pose), H = Math.max(1, v.m.bottom - v.m.top);
+      if (!f || f.axisX == null || Math.abs(f.axisX - v.m.cx) > 0.15 * H) continue;
+      const cx = (f.axisX + v.m.cx) / 2;
+      shift += Math.abs(cx - v.m.cx); v.m.cx = cx; out.found++;
+    }
+    out.meanShift = out.found ? +(shift / out.found).toFixed(1) : 0;
+    return out;
+  }
+
   // ---------- carving ----------
   // grid: voxel size vs (px), Nx=Nz, Ny; voxel centre x = (ix+.5)*vs - R, y px = top + (iy+.5)*vs
   function makeGrid(views, Ny, pad) {
@@ -234,6 +267,8 @@
       }
       if (n > bestN) { bestN = n; best = id; }
     }
+    // nothing carved: leave it empty (lab is 0 everywhere, which would otherwise fill the whole grid)
+    if (!best) return;
     for (let p = 0; p < occ.length; p++) occ[p] = lab[p] === best ? 1 : 0;
   }
 
@@ -248,10 +283,20 @@
     for (const v of views) v.m = measure(v);
     const bad = views.filter(v => v.m.area < v.w * v.h * 0.004);
     if (bad.length > views.length / 3) throw new Error('The person could not be found in most photos.');
-    const use = views.filter(v => v.m.area >= v.w * v.h * 0.004);
+    // A cutout much smaller or shorter than the others has lost part of the person (the person finder
+    // often struggles with a back view). Carving with it would cut that part away from every angle,
+    // so leave it out of the shape.
+    const med = a => { const s = a.slice().sort((p, q) => p - q); return s[s.length >> 1]; };
+    const ok = views.filter(v => v.m.area >= v.w * v.h * 0.004);
+    const mA = med(ok.map(v => v.m.area)), mH = med(ok.map(v => v.m.bottom - v.m.top));
+    const use = ok.filter(v => v.m.area >= mA * 0.45 && v.m.bottom - v.m.top >= mH * 0.8);
+    if (use.length < Math.max(4, ok.length / 2)) throw new Error('The person could only be cut out cleanly in ' + use.length + ' of ' + views.length + ' photos, which is too few to build a shape. A plainer background and brighter light help.');
     const n = use.length;
     const k = o.tolerance != null ? o.tolerance : Math.max(1, Math.floor(n / 16));
-    const info = {shots: n, skippedShots: views.length - n, tolerance: k};
+    const info = {shots: n, skippedShots: views.length - n, poorCutouts: ok.length - n, tolerance: k};
+
+    // 0. line each photo up by the skeleton the person finder saw
+    if (o.lineup) { P('Lining up by skeleton', 0); info.lineup = lineUp(use); P('Lining up by skeleton', 1); await tick(); }
 
     // 1. which way did they turn? Outlines alone can't tell (the wrong way gives the same
     // outlines with front and back swapped), so check which way the colours agree.
@@ -447,6 +492,6 @@
     return m;
   }
 
-  const api = {build, toPLY, backdropMask, cleanMask};
+  const api = {build, toPLY, backdropMask, cleanMask, poseFacts};
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PCCore = api;
 })(typeof self !== 'undefined' ? self : this);
