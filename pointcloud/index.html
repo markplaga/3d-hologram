@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Point cloud maker</title>
+<meta name="claude:search" content="A web tool that turns a circle of photos of one person, taken while they turn in place in front of a fixed phone, into a 3D point cloud. Open a capture zip or the photos, and it cuts out the person, carves the body shape from their outlines and paints it with the photo colours. Spin and zoom the result in true colour or as a glowing hologram, and save it as a PLY file. Like a small photogrammetry or 3D scanning app.">
+<meta name="theme-color" content="#0b3a32">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;700;800&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0b3a32;--deep:#062722;--ink:#f4f7f2;--soft:#b9d2c8;--lime:#e6f5c8;--coral:#ff6f59;--line:#ffffff26;--card:#ffffff10}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:20px max(16px,env(safe-area-inset-right)) 32px max(16px,env(safe-area-inset-left))}
+</style>
+</head>
+<body>
+<main id="app"><p>Loading the point cloud maker…</p></main>
+<script src="carve.js"></script>
+<script src="viewer.js"></script>
+<script src="maker.js"></script>
+<script>
+{
+  const pcm = PointCloudMaker.mount(document.getElementById('app'), {base: ''});
+  window.pcm = pcm;
+}
+</script>
+</body>
+</html>
